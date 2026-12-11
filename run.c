@@ -15,6 +15,7 @@
 #include <errno.h>
 #ifdef _OPENMP
 #include <omp.h>
+#include <sched.h>
 #endif
 #if defined(__AVX2__) || defined(__F16C__)
 #include <immintrin.h>
@@ -4210,6 +4211,9 @@ static void residency_init(void){
    OMP_PROC_BIND set in-main still reads back omp_proc_bind_false). When any
    knob is missing, export the tuned defaults plus the CWEN_OMPREEXEC marker
    and re-exec once; the second pass starts with a complete environment.
+   A caller-supplied bind policy and place list already took effect before
+   main(). Re-execing that process inherits libgomp's narrowed main-thread
+   mask and collapses the child's place list, so that path skips re-exec.
    Runs before load_model, so nothing expensive is redone. */
 /* CWEN_CTX runtime cap + CWEN_ROPE_YARN opt-in; both must fail fast here so
    allocation sizes and every sequence bound agree from the start. */
@@ -4246,9 +4250,11 @@ static void cwen_omp_init(int argc,char **argv){
   (void)argc; /* argv is used by the re-exec below */
 #ifdef _OPENMP
 #ifndef CWEN_FUZZ_LOADER
-  if(!getenv("CWEN_OMPREEXEC")
+  const char *bind=getenv("OMP_PROC_BIND"),*places=getenv("OMP_PLACES");
+  int affinity_preset=bind&&bind[0]&&places&&places[0];
+  if(!getenv("CWEN_OMPREEXEC")&&!affinity_preset
      &&(!getenv("OMP_WAIT_POLICY")||!getenv("GOMP_SPINCOUNT")
-        ||!getenv("OMP_PROC_BIND")||!getenv("OMP_PLACES"))){
+        ||!bind||!places)){
     char exe[4096];
     ssize_t n=readlink("/proc/self/exe",exe,sizeof exe-1);
     if(n>0){
@@ -4291,6 +4297,45 @@ static void cwen_omp_init(int argc,char **argv){
   fprintf(stderr,"omp: %d threads\n",omp_get_max_threads());
 #endif
 }
+
+#ifdef _OPENMP
+static void fprint_main_affinity_json(void){
+  cpu_set_t set;
+  if(sched_getaffinity(0,sizeof set,&set)){ printf("null"); return; }
+  int first=1;
+  putchar('[');
+  for(int cpu=0;cpu<CPU_SETSIZE;cpu++) if(CPU_ISSET(cpu,&set)){
+    printf("%s%d",first?"":",",cpu); first=0;
+  }
+  putchar(']');
+}
+
+static int cwen_omp_check(void){
+  int requested=omp_get_max_threads();
+  int *thread_cpus=calloc((size_t)requested,sizeof *thread_cpus);
+  if(!thread_cpus){ perror("omp-check calloc"); return 1; }
+  int team_threads=0;
+#pragma omp parallel
+  {
+    int tid=omp_get_thread_num();
+    thread_cpus[tid]=sched_getcpu();
+#pragma omp single
+    team_threads=omp_get_num_threads();
+  }
+  printf("{\"pid\":%ld,\"ppid\":%ld,\"reexec\":%s,\"requested_threads\":%d,"
+         "\"team_threads\":%d,\"num_procs\":%d,\"main_cpus\":",
+         (long)getpid(),(long)getppid(),getenv("CWEN_OMPREEXEC")?"true":"false",
+         requested,team_threads,omp_get_num_procs());
+  fprint_main_affinity_json();
+  printf(",\"thread_cpus\":[");
+  for(int i=0;i<team_threads;i++) printf("%s%d",i?",":"",thread_cpus[i]);
+  printf("]}\n");
+  int ok=team_threads==requested;
+  for(int i=0;i<team_threads;i++) if(thread_cpus[i]<0) ok=0;
+  free(thread_cpus);
+  return ok?0:1;
+}
+#endif
 
 /* ---- request-frame parser (shared: server frontend + loader fuzzer) ----
    Request frames: <u32 n_prompt><u32 n_gen><n_prompt * i32>, little-endian.
@@ -5224,6 +5269,7 @@ static void run_usage(FILE *out) {
     "\n"
     "Options:\n"
     "  -h, --help              this help\n"
+    "  --check-omp             print actual OpenMP placement as JSON and exit\n"
     "  -d, --draft-tokens N    speculate up to N drafted tokens per verify\n"
     "                          block (1..15); implies CWEN_SPEC=1 and\n"
     "                          overrides CWEN_SPEC_MAX_DRAFT. Alias:\n"
@@ -5263,9 +5309,11 @@ int main(int argc, char **argv) {
   int n_predict=16;
   const char *pos[3]; int npos=0;
   int draft_tokens=-1; /* -1 = flag absent; env knobs stay in charge */
+  int check_omp=0;
   for(int i=1;i<argc;i++){
     const char *a=argv[i];
     if(!strcmp(a,"-h")||!strcmp(a,"--help")){run_usage(stdout);return 0;}
+    if(!strcmp(a,"--check-omp")){check_omp=1;continue;}
     if(a[0]=='-'&&a[1]){
       int is_draft=!strcmp(a,"-d")||!strcmp(a,"--draft-tokens")
                    ||!strcmp(a,"--spec-draft-n-max");
@@ -5291,6 +5339,7 @@ int main(int argc, char **argv) {
   if(npos>=3) n_predict=arg_int_range(pos[2],0,INT_MAX,"cwen: ","N_PREDICT");
 
   cwen_omp_init(argc,argv); /* before load_model: CWENR v2 split forks an OMP team */
+  if(check_omp) return cwen_omp_check();
   spec_config_init();
   { int v;
     if(env_int("CWEN_RESIDENCY",&v)&&v){
