@@ -121,6 +121,21 @@ interaction, not this change; both A/B arms always shared one config.
 Worth fixing the bench tools to stop pre-setting bind vars on shared
 boxes, or making the re-exec scrub its inherited affinity.
 
+2026-12-10 resolution: `cwen_omp_init` now skips re-exec when the caller
+already supplied both a bind policy and a place list. The initial libgomp
+placement remains intact, and the production no-preset path still re-execs.
+`run --check-omp` exposes actual worker placement; `make flagship-affinity`
+regresses both configurations. The integrated `tools/flagship_ab.py` runner
+sets the complete environment before startup and requires placement proof for
+both A/B binaries.
+
+Verification on the tooling working tree: AVX-512 and AVX2 goldens each passed
+5/5, `make gate` preserved the pinned token chain and determinism, and
+`tools/spec_e2e.py --quick` passed all stream-equality gates. The integrated
+runner was exercised end to end with a temporary K16 fake engine, including
+AB/BA order, JSON checkpoints, MEAS-B rejection, and divergent-stream failure.
+These are correctness results; no admitted old/new performance run has started.
+
 ## What I would try next
 
 Verify blocks at B=9 (d8+1) currently fall off the bcol path to the
