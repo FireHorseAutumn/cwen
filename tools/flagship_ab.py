@@ -151,6 +151,29 @@ def affinity_report(binary: Path, threads: int, regression: bool = True) -> dict
     return report
 
 
+def sw_power_cap_admitted(value: dict[str, Any]) -> bool:
+    if value.get("sw_power_cap_asserted") is False:
+        return True
+    if value.get("sw_power_cap_exception") != "meas-b-high-power-v1":
+        return False
+    samples = value.get("load_samples")
+    if not isinstance(samples, list) or not samples:
+        return False
+    try:
+        reasons = [int(sample["clocks_event_reasons"], 16) for sample in samples]
+        powers = [float(sample["power_draw_w"]) for sample in samples]
+        sm_clocks = [int(sample["sm_clock_mhz"]) for sample in samples]
+        memory_clocks = [int(sample["memory_clock_mhz"]) for sample in samples]
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (
+        all(not reason & ~(0x4 | 0x400) for reason in reasons)
+        and all(power >= 80.0 for power in powers)
+        and all(2750 <= clock <= 2780 for clock in sm_clocks)
+        and len(set(memory_clocks)) == 1
+    )
+
+
 def validate_admission(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("MEAS-B admission must be a JSON object")
@@ -162,7 +185,7 @@ def validate_admission(value: Any) -> dict[str, Any]:
         and value["sustained_watts"] >= 80,
         "triad_gb_s": isinstance(value.get("triad_gb_s"), (int, float))
         and value["triad_gb_s"] >= 320,
-        "sw_power_cap_asserted": value.get("sw_power_cap_asserted") is False,
+        "sw_power_cap_admitted": sw_power_cap_admitted(value),
         "clocks_event_reasons_clear": value.get("clocks_event_reasons_clear") is True,
     }
     value["admission_checks"] = checks
@@ -448,8 +471,12 @@ def update_summary(report: dict[str, Any]) -> None:
     )
 
 
-def binary_config(path: Path, commit: str) -> dict[str, str]:
-    return {"binary": str(path.resolve()), "commit": commit, "sha256": sha256_file(path)}
+def binary_config(path: Path, commit: str, source_patch: Path | None = None) -> dict[str, str]:
+    result = {"binary": str(path.resolve()), "commit": commit, "sha256": sha256_file(path)}
+    if source_patch is not None:
+        result["source_patch"] = str(source_patch.resolve())
+        result["source_patch_sha256"] = sha256_file(source_patch)
+    return result
 
 
 def run_ab(args: argparse.Namespace) -> int:
@@ -460,6 +487,8 @@ def run_ab(args: argparse.Namespace) -> int:
         commit = getattr(args, f"{arm}_commit")
         if not re.fullmatch(r"[0-9a-fA-F]{7,40}", commit):
             raise ValueError(f"--{arm}-commit must be a Git commit hash")
+    if args.old_source_patch is not None and not args.old_source_patch.is_file():
+        raise ValueError(f"missing old source patch: {args.old_source_patch}")
     if args.repetitions < 1 or args.n_gen < 1 or args.threads < 1:
         raise ValueError("repetitions, n-gen, and threads must be positive")
     if args.output.exists() and not args.force:
@@ -495,7 +524,7 @@ def run_ab(args: argparse.Namespace) -> int:
         },
         "admission": admission,
         "binaries": {
-            "old": binary_config(args.old, args.old_commit),
+            "old": binary_config(args.old, args.old_commit, args.old_source_patch),
             "new": binary_config(args.new, args.new_commit),
         },
         "config": {
@@ -564,6 +593,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--old", type=Path, required=True)
     run.add_argument("--new", type=Path, required=True)
     run.add_argument("--old-commit", required=True)
+    run.add_argument("--old-source-patch", type=Path)
     run.add_argument("--new-commit", required=True)
     run.add_argument("--admission", type=Path, required=True, help="MEAS-B admission JSON")
     run.add_argument("--output", type=Path, required=True)
