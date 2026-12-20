@@ -100,7 +100,7 @@ interleaved (means):
   cand 1.56 tok/s across 6 rounds. Expected: lm_head is 2-6% of a serial
   token here. Not slower anywhere.
 
-## Kill criterion: does not fire
+## Original kill criterion (2026-12-03): does not fire
 
 Microbenchmark confirms the work reduction (1.7-2.8x single column,
 2-10x batched). End-to-end, the candidate is faster wherever the head's
@@ -134,7 +134,52 @@ Verification on the tooling working tree: AVX-512 and AVX2 goldens each passed
 `tools/spec_e2e.py --quick` passed all stream-equality gates. The integrated
 runner was exercised end to end with a temporary K16 fake engine, including
 AB/BA order, JSON checkpoints, MEAS-B rejection, and divergent-stream failure.
-These are correctness results; no admitted old/new performance run has started.
+At this 2026-12-10 tooling gate no admitted old/new performance run had started.
+
+## 2026-12-19 clean MEAS-B flagship: the 10% claim fails
+
+The integrated runner completed 42 clean DFlash2 frames: seven workloads,
+three interleaved old/new repetitions, and 64 generated tokens. All 21 paired
+token streams were identical. Acceptance counts were identical across all six
+arms. The formal paired whole-corpus reductions were +4.8640%, +2.5969%, and
++2.4171%. The median was **+2.5969%**, below the predeclared 10% threshold.
+The claim fails and the threshold stays fixed.
+
+| workload | old median s | new median s | reduction |
+|---|---:|---:|---:|
+| repeat | 115.251800 | 108.864692 | +5.5419% |
+| strawberry | 56.312353 | 46.896474 | +16.7208% |
+| code | 69.778709 | 58.382773 | +16.3315% |
+| count | 81.955236 | 75.947729 | +7.3302% |
+| prose | 75.603076 | 65.808075 | +12.9558% |
+| long-repeat | 276.196599 | 280.588499 | -1.5901% |
+| long-code | 560.958350 | 554.847176 | +1.0894% |
+
+Six workload medians improved. `long-repeat` regressed, and `long-code` gained
+only 1.0894%. The long workloads dominate the corpus total and did not carry
+the isolated Q6_K gain through to 10%.
+
+Admission measured 87.90 W minimum sustained power and 350.8 GB/s standalone
+triad. The browser monitor and postflight were clear. The earlier
+browser-contended run is excluded from the public claim.
+
+Public raw frame arrays, acceptance counts, load/RSS, provenance, and the fixed
+claim threshold are in `data/meas_b_2026-12-19_dflash2.json`. The complete
+mode-by-mode record is `docs/MEAS_B_20261219.md`. Full flagship completion
+still requires independent Zen 4 or Zen 5 reproduction and the owner defense.
+
+## 2026-12-19 clean secondary MEAS-B results
+
+Verify, MTP, and serial decode were measured separately under fresh admission.
+Verify median paired block-time reductions are +0.9003% at B=2 (mixed rounds),
++4.0000% at B=4, and +13.7417% at B=8. MTP's median paired whole-corpus
+reduction is 6.612812%, with all seven workload medians positive and 21/21
+token comparisons identical. Serial's median paired reduction is 1.572655%,
+with paired rounds +1.572655%, -0.420689%, and +4.847467%; every per-workload
+median improved and all 21 token comparisons matched.
+
+Raw arrays and acceptance evidence are in
+`data/meas_b_2026-12-19_secondary.json`.
 
 ## What I would try next
 
