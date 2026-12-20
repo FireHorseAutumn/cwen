@@ -64,5 +64,25 @@
     "load_s_range": [0.8515454570006113, 0.9016620229995169],
     "resident_memory_kib_range": [16387000, 16387176]
   },
-  "local_raw_mtp_sha256": "3176b0278f5d28a2cdcf14a51bb753fd20ae524fb4f7c12f10886869defd4585"
+  "serial": {
+    "claim_scope": "Local single-machine serial decode result on the fixed seven-workload corpus",
+    "admission": {"minimum_sustained_w": 88.30, "triad_gb_s": 350.8, "clocks_event_reasons": ["0x0000000000000400"], "browser_monitor_clear": true},
+    "configuration": {"generated_tokens": 64, "repetitions": 3, "threads": 16, "workloads": ["repeat", "strawberry", "code", "count", "prose", "long-repeat", "long-code"]},
+    "token_comparisons": {"total": 21, "identical": 21},
+    "paired_total_reduction_pct": [1.5726548160632603, -0.4206893226629716, 4.847466956820957],
+    "median_paired_total_reduction_pct": 1.5726548160632603,
+    "per_workload": {
+      "repeat": {"old_raw_wall_s": [113.54654174100142, 111.12863386699973, 111.63593592400139], "new_raw_wall_s": [105.39640162399883, 108.16735039800187, 105.88036509499943], "old_median_s": 111.63593592400139, "new_median_s": 105.88036509499943, "median_reduction_pct": 5.155661374953836},
+      "strawberry": {"old_raw_wall_s": [75.09375986099985, 73.80601193500115, 73.89250014999925], "new_raw_wall_s": [73.03964003600049, 73.30179272699752, 72.79162116700172], "old_median_s": 73.89250014999925, "new_median_s": 73.03964003600049, "median_reduction_pct": 1.1541903606827237},
+      "code": {"old_raw_wall_s": [100.89666310200118, 104.20670835599958, 104.21133183500206], "new_raw_wall_s": [100.00996793899685, 110.25566329100184, 99.7899211719996], "old_median_s": 104.20670835599958, "new_median_s": 100.00996793899685, "median_reduction_pct": 4.0273226966017175},
+      "count": {"old_raw_wall_s": [112.32031452700176, 120.70680633600205, 114.5611363450007], "new_raw_wall_s": [113.66620469199916, 116.33521395599746, 108.81405721999909], "old_median_s": 114.5611363450007, "new_median_s": 113.66620469199916, "median_reduction_pct": 0.7811825908451746},
+      "prose": {"old_raw_wall_s": [76.87112794600034, 83.02879325100002, 76.64231786299933], "new_raw_wall_s": [75.57742539699757, 76.72395246800079, 78.82102027499786], "old_median_s": 76.87112794600034, "new_median_s": 76.72395246800079, "median_reduction_pct": 0.19145741962175955},
+      "long-repeat": {"old_raw_wall_s": [246.12013016100173, 255.4616591519989, 256.72397752899997], "new_raw_wall_s": [235.51853742800085, 254.8663947419991, 232.0463032100015], "old_median_s": 255.4616591519989, "new_median_s": 235.51853742800085, "median_reduction_pct": 7.806698582557922},
+      "long-code": {"old_raw_wall_s": [579.8627923470012, 620.5526371929991, 597.2182778290007], "new_raw_wall_s": [580.9845470069995, 634.9996618359983, 572.0340569040018], "old_median_s": 597.2182778290007, "new_median_s": 580.9845470069995, "median_reduction_pct": 2.7182240438142413}
+    },
+    "load_s_range": [0.8512756760028424, 0.9014357579981152],
+    "resident_memory_kib_range": [16153880, 16153984]
+  },
+  "local_raw_mtp_sha256": "3176b0278f5d28a2cdcf14a51bb753fd20ae524fb4f7c12f10886869defd4585",
+  "local_raw_serial_sha256": "ebb4c5e151258a9079c736f1dbec438676739f860874b1a35b8a497f14a06906"
 }
