@@ -181,9 +181,23 @@ median improved and all 21 token comparisons matched.
 Raw arrays and acceptance evidence are in
 `data/meas_b_2026-12-19_secondary.json`.
 
-## What I would try next
+## Next cwen PR (#3): B=9..16 tiled bcol dispatch
 
-Verify blocks at B=9 (d8+1) currently fall off the bcol path to the
-per-column loop; a two-accumulator-per-column variant at B=8..12 or a
-runtime-B row-pair split would cover the full d8 block. Measured cost
-today: 133 ms (fallback) vs 50.8 ms (bcol B=8) per sweep.
+Ian selected this as the next cwen implementation on 2026-12-19, targeting
+`maci0/cwen/main`. Verify blocks at B=9 (d8+1) currently fall off the bcol
+path to the per-column loop. The admitted results justify the scoped follow-up:
+B=4 and B=8 verify block time improved by 4.0000% and 13.7417%, and MTP gained
+6.612812% end-to-end. The clean DFlash2 median was 2.596899%, so its fixed 10%
+claim remains failed and must not be recycled as a claim for this PR.
+
+Use the existing B=8 kernel plus a 1..8 remainder. Reuse the B=1 and B=2..8
+paths. Do not add another Q6_K decoder or combine a larger-register experiment
+with this PR.
+
+Gates: independent `gemv` comparisons at every B=9..16, odd sizes, and the
+d8+1 verify block; AVX2 and AVX-512 goldens; `make gate`; and
+`tools/spec_e2e.py --quick`. Measure the tile against the current fallback,
+then run admitted whole-model verify and MTP/DFlash2 A/B evidence. Keep the
+change only if whole-model evidence supports it. A two-accumulator-per-column
+variant remains a later experiment only if the simple tile leaves material time
+on the table.
