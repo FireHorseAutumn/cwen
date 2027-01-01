@@ -3,8 +3,8 @@
 | Field | Value |
 |-------|-------|
 | **Document** | Design specification |
-| **Date** | 2026-08-16 (rev 4.7 sync: 2026-08-24) |
-| **Status** | Draft (rev 4.7: n-gram cache shipped sync) |
+| **Date** | 2026-08-16 (rev 4.10 sync: 2027-01-01) |
+| **Status** | Draft (rev 4.10: compiler and scalar portability) |
 | **CPU target** | **Zen 3 and above** (AVX2 baseline; AVX-512 / AVX-VNNI optional on Zen 4/5) |
 | **LOC** | Prefer lean single-file `cwen.c`; **no hard line cap** |
 | **Weight format** | **GGUF Q4_0** (`unsloth/Qwen3.8-27B-GGUF` / `Qwen3.8-27B-Q4_0.gguf`, **16056478688 B / ~15.0 GiB**) |
@@ -14,7 +14,7 @@
 
 ## Overview
 
-**cwen** mmaps a **Q4_0** GGUF of Qwen3.8-27B and runs **text-only** decode on CPU in pure C. No network serve, no CUDA, no vision (opt-in modes: stdin frame loop `CWEN_SERVER=1`; block speculation `CWEN_SPEC=1` with the n-gram drafter, the model's own MTP nextn head (K19/PR18) or the trained DFlash2 drafter `CWEN_DFLASH`, K18/PR17; no sockets). HF `model_type` is still `qwen3_5`; hidden layout matches 3.5/3.6-27B.
+**cwen** mmaps a **Q4_0** GGUF of Qwen3.8-27B and runs **text-only** decode on CPU in pure C. No network serve or vision (opt-in modes: stdin frame loop `CWEN_SERVER=1`; block speculation `CWEN_SPEC=1` with the n-gram drafter, the model's own MTP nextn head (K19/PR18) or the trained DFlash2 drafter `CWEN_DFLASH`, K18/PR17; no sockets). CPU-only jobs remain plain C/OpenMP. An optional integrated Q6_K CUDA output head is a separate compile-time extension (K22), not a whole-model CUDA port. HF `model_type` is still `qwen3_5`; hidden layout matches 3.5/3.6-27B.
 
 Quant choice: **Q4_0** (block of 32 × int4 + one f16 scale). Half the DRAM traffic of 8-bit, trivial nibble unpack for **AVX2** (Zen 3+), clean path to **AVX-VNNI** (Zen 4/5). GPTQ-8 was deleted: worse bandwidth, worse packing, no CPU win.
 
@@ -63,6 +63,9 @@ Architecture stays the hybrid HF model: 64 layers, 3:1 GatedDeltaNet : full atte
 | K18 | **Opt-in n-gram block speculation** (`CWEN_SPEC=1` or `-d/--draft-tokens N`, greedy-lossless) | A drafter proposes a block after the pending token; one batched forward scores it, then a greedy walk keeps the longest verified prefix plus the target's own next pick. Greedy output is bit-identical to serial decode by construction; `tools/spec_check.py` pins this (identical token streams, both modes). Knobs: `CWEN_SPEC_NGRAM_N` / `_MAX_DRAFT` / `_MIN_DRAFT` / `_COOLDOWN`; optional `CWEN_NGRAM_CACHE=path` persists the counted n-gram map (NGC2) across runs; the CLI flag sizes the block like other engines' `--spec-draft-n-max`, wins over env, and implies `CWEN_SPEC=1`. Trained DFlash2 drafter plugs in behind the same proposal contract (shipped as `CWEN_DFLASH`, PR17) |
 | K19 | **MTP nextn drafter** (`blk.64`, auto-detected; `CWEN_MTP=0` opts out) | The GGUF already ships a full decoder block plus `nextn.{eh_proj,enorm,hnorm,shared_head_norm}`. Stream slot *j* pairs token *t_j* with the target's final normed hidden *h_{j-1}* and predicts *t_{j+1}*; slot 0 has no predecessor hidden, so the stream starts at slot 1. Geometry is the target's full-attn layer (NH=24, NKV=4, HD=256, per-head interleaved q/gate, sigmoid output gate, sectioned RoPE), so it reuses `rope_apply` and `attention_heads_kv` rather than carrying its own copies. Chained drafts recurse on the nextn layer's own output, the single-block head having no deeper hidden to feed itself. Ranks below `CWEN_DFLASH` and above the n-gram map |
 | K20 | **Unpack-once batched GEMV** (`dot_q4_bcol`, AVX-512, `2 ≤ B ≤ 8`) | `gemvb` called a per-column dot B times per row, so the nibble split, int8→f32 widen and scale multiply ran B times while only the weight *load* was shared; `T_Q4_0RSI` had no batched path at all and fell through to the generic `gemv_row` loop. The kernel dequantizes each 32-weight block once into two `__m512` and FMAs against every column, one accumulator per column so `B ≤ 8` fits the register file. Wider blocks and non-AVX-512 builds keep the per-column path; `-DCWEN_NO_BCOL` compiles it out for A/B. Measured min-of-R on `bench_spec`: `attn_qkv` 1.61x and `ffn_gate` 2.07x at B=8, with the B=1 control flat. Correctness is gated by `bench_spec`, which checks every GEMVB B against B independent `gemv` calls |
+| K21 | **Commit-only and block-batched MTP state updates** | Verified commits use a K/V-only helper and retain embedding, token/predecessor-hidden norms, `eh_proj`, attention-input norm, K/V projections, K norm, RoPE, cache writes, and `NHprev`. Full `mtp_step()` remains the recursive-draft path. AVX-512 reference comparisons proved every traced K/V slot, `NHprev`, and `mtp_hpos` byte-identical before batching. Contiguous prefill and accepted-block rows then share `eh_proj` and K/V `gemvb` sweeps; CWENR pairs use the existing fused dual-matrix path. Per-position norm, RoPE, and cache placement stay explicit. The speculative driver also checks room before emitting a bonus token at the context cap, matching serial decode. |
+| K22 | **Model/backend separation with compile-time selection** | The model core owns model descriptors, dense/MoE semantics, state, caches, and decode policy. CPU backends supply small inline arithmetic and row primitives under plain C/OpenMP. Accelerators use a separate opaque lifecycle and memory contract. Built-in models and backends are selected at compile time; runtime dispatch is reserved for dynamic custom models. The x86 separation must preserve behavior before ARM, CUDA, or RVV implementation begins. |
+| K23 | **Compiler-target SIMD selection and a full scalar reference** | `SIMD=scalar|avx2|avx512` selects the backend at compile time, with `AVX512=1` retained as the AVX-512 alias. The compiler's target triple gates x86 flags, not the build host. GCC and Clang both build all three modes. Scalar is a complete reference backend with `-Werror` intact, used for differential correctness before ARM or RVV. |
 
 ---
 
@@ -408,7 +411,7 @@ Harness is Python/shell outside C LOC. Microbenches live in `cwen.c` behind `-DC
 
 - Local CLI; no network after download  
 - Bounds-check tensor offsets vs mmap length  
-- Untrusted-input fuzzing: `make fuzz` builds `cwen.c` + `tools/fuzz_loader.c` with libFuzzer/ASan/UBSan (`-DCWEN_FUZZ_LOADER`) over GGUF/CWENR/DFlash-`.spec` parsing, the request-frame parser, and the NGC2 n-gram-cache round trip; `make fuzz-seeds` regenerates `tools/fuzz_corpus`, `make fuzz-run` does a short guided run (artifacts under `fuzz_out/`; needs clang)  
+- Untrusted-input fuzzing: `make fuzz` builds `cwen.c` + `tools/fuzz_loader.c` with libFuzzer/ASan/UBSan (`-DCWEN_FUZZ_LOADER`) over GGUF/CWENR/DFlash-`.spec` parsing, the request-frame parser, and the NGC2 n-gram-cache round trip; `make fuzz-seeds` regenerates `tools/fuzz_corpus`, `make fuzz-run` does a short guided run (artifacts under `fuzz_out/`; needs clang)
 - `CWEN_DUMP=dir` + `CWEN_DUMP_LAYERS=n` (+`CWEN_DUMP_LOGITS`) for debugging/e2e dumps  
 - `CWEN_SERVER=1`: persistent binary frame loop on stdin/stdout (K16); EOF exits  
 - `CWEN_SPEC=1`: n-gram block speculation, greedy-lossless vs serial decode (K18); verified by `tools/spec_check.py`  
@@ -427,6 +430,56 @@ The invariant that makes the two paths safe to interleave: slot *j*'s K/V
 depend on `(t_j, h_{j-1})` and not on slot *j-1*'s output, so a commit is a
 pure function of already-verified state, while only the chained *draft*
 carries the nextn layer's own hidden forward.
+
+### Verified commit execution (2026-12-30)
+
+`mtp_commit_step()` stops after the K/V cache writes. It does not compute Q,
+attention, attention output, MLP, or `shared_head_norm`; those operations are
+still required by `mtp_step()` when a recursive draft consumes the nextn
+output. Slot 0 only parks `h_0`. Every later commit consumes the old `NHprev`
+before replacing it with the current target hidden.
+
+The pruning gate used an AVX-512 full-step reference and raw per-commit dumps
+of `NHprev`, `mtp_hpos`, and the written K/V slots. `cmp` accepted every dump:
+one-token prefill, 10-token prefill, a 45-token repeat prompt with three full
+accepts, a 39-token prose prompt with three short walks, and a 60-token prompt
+at `CWEN_CTX=64`. Repeat, prose, and context-cap speculative tokens also match
+plain serial output. The context case exposed and fixed an extra speculative
+bonus emission after the last usable slot.
+
+### Batched verified commits
+
+`mtp_commit_block()` accepts a first absolute position, a contiguous verified
+token array, target residual rows and their stride, and a row count. B=1 uses
+the byte-proven serial helper. Wider blocks require the entry predecessor
+invariant and enough context slots. MTP-only aligned scratch holds at most
+`g_blk_bmax` rows, bounded by `SPEC_BMAX` and totaling 1.6875 MiB at B=16;
+its row strides are 64-byte multiples. The block computes target hidden rows separately, uses old `NHprev`
+for row 0 and target row `b-1` for row `b>0`, then batches `eh_proj` and K/V.
+Interleaved CWENR K/V weights use `gemvb_dual_same_shape()`. K norms, RoPE at
+each absolute position, cache placement, and the final `NHprev` update remain
+per-position operations. Batched prefill, full accepts, and short-walk kept
+prefixes each call this entry point once. Recursive drafts and serial target
+prefill do not use it.
+
+Batching changes the K/V reduction order, so byte identity is intentionally
+limited to the pruning stage and B=1. Across the 10-token prefill, full-accept,
+short-walk, and context-cap records, every `NHprev` and cursor remained
+byte-identical. Maximum absolute K/V differences from the serial pruned path
+were respectively `3.51667404e-06` and `5.7220459e-06`. The two no-proposal
+B=1 rows in the prose case remained byte-identical for K/V as well. All tested
+speculative streams matched plain serial output, and the full-accept and
+short-walk counts were unchanged in these cases. Final-source CWENR v5 runs
+repeated the full-accept and rollback checks successfully. Three consecutive
+resident server frames, `repeat -> prose -> repeat`, matched their serial
+prefixes and demonstrated reset across requests. The AVX2 build and the native
+GGUF path without a sidecar also produced the pinned eight-token MTP stream.
+A v5 run with 15 drafts completed a B=16 full accept with serial-identical
+output. AVX-512 and AVX2 goldens passed 5/5, and `make gate` reproduced the
+pinned serial chain identically twice.
+
+This is correctness evidence only. No new performance measurement was run, so
+the recorded end-to-end retention gate remains open.
 
 ---
 
@@ -575,13 +628,101 @@ missing `__attribute__((aligned(64)))` in a way only `-flto` exposed: without
 LTO the `_mm512_load_ps` never materialized and every test passed. CI now
 compiles `AVX512=1`.
 
+## Model/backend boundary (rev 4.9)
+
+The design base is current upstream `cwen.c` plus the reconciliation work. The older local `run.c` layout is historical. `ROADMAP.md` owns execution order; this section owns the architecture and correctness contracts.
+
+### Model responsibilities
+
+The model core determines what a model computes and when. It owns:
+
+- Model descriptors, dimensions, layer graphs, tensor-name binding, and weight selection. Multi-model and MoE are approved scope, with a concrete second dense model and first MoE model selected before their implementations.
+- Embedding, residual ordering, normalization placement, output head, and argmax flow.
+- GDN versus full-attention ordering, recurrence semantics, convolution state, mRoPE indexing, causal attention, and KV-cache placement.
+- Speculative decoding policy: drafting, verification, acceptance, rollback, MTP commits, and DFlash2 control flow.
+- Ownership and allocation of model state and global scratch buffers.
+
+MoE implementation additionally requires routing, grouped expert storage, per-token expert dispatch, and independent correctness oracles.
+
+### CPU backend responsibilities
+
+CPU backends determine how a processor executes arithmetic under plain C/OpenMP:
+
+- Quantized `gemv` and batched `gemvb` over supported GGUF and CWENR formats.
+- Row and dot primitives used by fused model call sites.
+- Vector operations for normalization, residual addition, activation functions, and related elementwise work.
+- Attention score dots and weighted value accumulation.
+- GDN primitives for state scaling, `S^T k`, `S^T q`, delta construction, and rank-one state updates.
+- ISA-specific vectorization, prefetching, alignment handling, OpenMP thresholds, and schedules.
+
+The model retains mathematical and state-transition semantics. A GEMV-only boundary is insufficient because direct architecture-specific code also exists in GDN, normalization, attention, and fused MLP paths.
+
+### Accelerator backend responsibilities
+
+Accelerator backends use a separate opaque contract for device context, persistent weights, bounded staging, transfers, synchronization, and diagnosable errors. CUDA code lives in a separate `.cu` translation unit. The first accelerator project is the integrated Q6_K `[5120, 248320]` output head for B=1..16 with persistent device weights and a synchronous host-visible result. Whole-execution CUDA or MUSA requires a separate architecture design.
+
+### Tensor and memory contract
+
+The shared contract specifies:
+
+- Supported quantization types and their exact byte layouts.
+- The meaning of `data`, `scales`, and `pair_side` for each format.
+- Matrix dimensions and row strides, plus batched input and output strides.
+- Activation, scale, state, and output alignment requirements.
+- Scratch and persistent-state ownership.
+- Aliasing and in-place operation rules.
+
+Initial backends consume existing GGUF and CWENR layouts. Backend-specific repacks require separate evidence and activation.
+
+### Operation granularity, fusion, and dispatch
+
+Backend entry points are arithmetic primitives and row kernels reusable across serial, batched, target-model, and drafter paths. The model does not delegate a complete Qwen layer or freeze shared-input projections into mega-functions.
+
+- Built-in models and backends use compile-time selection. Runtime dispatch is reserved for dynamic custom models.
+- Kernels are small `static inline` functions where call-site inlining is required.
+- Model call sites retain shared-input fusion and operation ordering.
+- CPU backends own ISA-specific thresholds, prefetch choices, and schedules.
+- The CPU model and x86 kernels retain the lean single-translation-unit design; optional accelerator translation units are explicit exceptions.
+
+### Numerical contract
+
+Two levels of correctness apply:
+
+- The x86-only separation preserves existing x86 behavior exactly, including golden outputs, pinned streams, and commit state.
+- Other ISAs and accelerators state reduction-order tolerances per kernel or comparison. End-to-end token equality over the pinned corpus remains mandatory, without claiming universal bitwise logit equality across different reduction orders.
+
+Initial ARM and RVV validation uses independent scalar C and Python/FP64 references, mutation tests, odd rows, padded strides, and every B=1..16 where batched dispatch is supported. Generated-code review establishes implementation properties, not throughput.
+
+### X86-first validation
+
+Before any port, the x86 foundation must pass `make verify AVX512=1`, AVX2 goldens, `make bench-spec AVX512=1` when batched dispatch changes, `make gate`, `.venv/bin/python tools/spec_e2e.py --quick`, and byte-for-byte state comparisons where commit behavior is touched. An admitted non-regression check is required before merging the separation. Heavy local commands run under `systemd-run --user --scope -p MemoryMax=20G`, one heavy command at a time.
+
+## Build and compiler portability (rev 4.10)
+
+The build separates common warnings, OpenMP, architecture flags, and linker flags. `$(CC) -dumpmachine` identifies the generated target. `SIMD` selects `scalar`, `avx2`, or `avx512`; an unset value retains AVX2 by default, while `AVX512=1` selects AVX-512 and conflicts with an explicit non-AVX-512 `SIMD` value.
+
+`CC` is exported to nested builds. Only an explicitly supplied `SIMD` is exported, so `make gate` retains its historical AVX-512 default while `make SIMD=scalar gate` and `SIMD=scalar make gate` exercise the scalar reference. `make buildinfo` records the compiler target and selected SIMD mode, and the build stamp rebuilds when either changes.
+
+GCC and Clang use the same C11 source. GCC-only alignment, shadow, cast-alignment, and related diagnostic flags stay out of Clang builds. Scalar and bench configurations use precise unused annotations for code reachable only under other feature selections. Warning suppression is not used to obtain a scalar build.
+
+Step 2 validation on the upstream `1b53d3d` base plus the Step 2 patch:
+
+- GCC and Clang each compile and pass goldens for `scalar`, `avx2`, and `avx512`.
+- `make bench-spec AVX512=1` plus `./bench_spec model/Qwen3.8-27B-Q4_0.gguf 1 -1` passes all 48 GEMVB checks and the snapshot check.
+- `make gate` preserves the pinned chain twice under AVX-512. `make SIMD=scalar gate` and `make CC=clang gate` also pass.
+- `tools/check_reproducible.sh` produces identical binaries across path, locale, timezone, and `SOURCE_DATE_EPOCH`.
+- Aggregate `make lint` passes with ShellCheck, Cppcheck, Ruff, and ty.
+- CI retains the GCC AVX-512 and default builds and adds scalar plus Clang AVX-512 builds.
+
+No timing, bandwidth, or cross-compiler performance claim is part of this evidence.
+
 ## Open questions
 
 1. ~~Exact GGUF tensor dtypes for embed/lm_head~~ **Answered by the 2026-08-16 dump:** `token_embd` Q4_0, `output.weight` Q6_K (present; the tied-embeddings fallback in `load_gguf` is defensive only).  
 2. If Q4_0 quality is unacceptable on a small eval, swap file to Q5_0 with same kernels. *(still open)* 
 3. Extend `dot_q4_bcol` to `T_Q4_1` (`ffn_down`) and `T_Q6_K` (`output.weight`): both still redo the unpack per column, and the lm_head is paid once per drafted token.
 4. Cheapen the MTP draft head. 27.8 ms of the 36.5 ms per proposal is the shared lm_head; DFlash2 sidesteps it with a top-16 selector walk.
-5. Batch MTP commits. Nextn slot K/V depend only on `(t_j, h_{j-1})`, not on the previous slot's output, so a prefill chunk or an accepted block could go through one `gemvb` sweep instead of one `gemv` per position. Worth roughly 5%.
+5. ~~Batch MTP commits~~ **Implemented 2026-12-30:** verified commits now batch contiguous `eh_proj` and K/V work. `NHprev` and B=1 K/V are byte-identical; wider K/V uses the documented reduction-order bound. Retention requires the separately approved prefill/decode measurement.
 
 ---
 
@@ -600,6 +741,9 @@ compiles `AVX512=1`.
 
 | Rev | Change |
 |-----|--------|
+| 4.10 | Compiler-target SIMD selection, GCC and Clang build coverage, full scalar reference, parameterized durable gate, and Step 2 correctness evidence |
+| 4.9 | Canonical model/backend boundary, tensor and numerical contracts, x86-first validation, compile-time backend selection, and documentation ownership consolidated from the ARM boundary analysis |
+| 4.8 | MTP verified commits prune dead nextn output work and batch contiguous K/V commits; raw state comparisons, numerical bounds, serial/speculative stream gates, and the context-cap bonus fix recorded |
 | 4.7 | Currency sync: counted n-gram map + persistent cache shipped (`CWEN_NGRAM_CACHE`, NGC2, least-hit eviction at the 2^18 cap; was "open option, not built"); K18 records the knob; globals sketch corrected to `MAX_SEQ=32768` with the runtime `CWEN_CTX` cap (default 4096) sizing the KV caches; layout adds generated `cwen_tune.h` |
 | 4.6 | Security & operability records the shipped untrusted-input fuzz harness (`make fuzz`/`fuzz-seeds`/`fuzz-run`, `tools/fuzz_loader.c`, `-DCWEN_FUZZ_LOADER`); no decision changes |
 | 4.6 | Speculation landscape section added: baseline/MTP/DFlash/DFlash2 comparison (published acceptance + cwen same-window walls), Q4-drafter zero-acceptance trap, verify ceiling numbers, PR18 MTP candidate noted (tensors already on disk); PR17 marked shipped |

@@ -48,6 +48,18 @@ heap repacking at load, and every knob failing loudly instead of silently.
   microbenchmarks, and an interleaved A/B suite proving speculation never
   changes output.
 
+## Build from source
+
+```bash
+make                 # AVX2 (default)
+make AVX512=1        # AVX-512, same as SIMD=avx512
+make SIMD=scalar     # portable C reference backend
+make CC=clang        # Clang instead of GCC
+```
+
+`make buildinfo` reports the compiler target and selected SIMD mode. `make gate`
+uses AVX-512 by default; pass `SIMD=scalar` or `CC=clang` to exercise those builds.
+
 ## Quick start
 
 ```bash
